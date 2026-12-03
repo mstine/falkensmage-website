@@ -15,10 +15,10 @@ what_you_get:
   - "Something concrete to do with it — a ritual or remediation the chart itself is asking for, specific to you, not generic advice"
 who_for:
   - "You want the structure, not a transit calendar or a fortune"
-  - "You'll bring your birth data — time matters, get it if you can"
+  - "You have your birth date, time and place — the booking form asks for all three"
   - "You'd rather hear the load-bearing truth than the vision-board version"
 pull_quote: "I'll tell you what I actually see — not what sounds good on a vision board."
-reassurance: "Book and pay in one step. Bring your birth time if you can find it — it sharpens the whole read."
+reassurance: "Book and pay in one step. Your birth date, time and place go in the booking form."
 weight: 20
 ---
 
@@ -28,4 +28,4 @@ Your chart isn't describing a fixed personality. It's the active myth you're cur
 
 This is the astrology-as-engineering-diagram read: the houses tell you where the work actually lives, the aspects tell you what's talking to what, and we locate the shadow on the table — the 8th-house material, the nodes, the placement that's been quiet and is getting louder. None of it asks you to believe anything you can't also feel is true the moment I say it. And you leave with something to do: a ritual or a remediation the chart itself is asking for, specific to your chart, not a horoscope's generic advice.
 
-Bring your birth data — time matters, get it if you can. We'll walk the chart together.
+You'll give me your birth date, time and place when you book. We'll walk the chart together.
