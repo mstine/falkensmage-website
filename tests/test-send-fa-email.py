@@ -335,13 +335,23 @@ class Act(ActCase):
         self.assertEqual([c[:2] for c in fake.writes()], [("PATCH", "/emails/b")])
         self.assertEqual(fake.status_of("a"), "deleted")
 
-    def test_no_email_posts_one_about_to_send(self):
+    def test_no_email_posts_a_draft_then_patches_it_to_send(self):
+        # Buttondown 2026-04-01 refuses POST status=about_to_send (400
+        # sending_requires_confirmation); PATCH to about_to_send is unaffected.
         fake, code = self.run_act([DECOY])
         self.assertIsNone(code)
         writes = fake.writes()
-        self.assertEqual([(w[0], w[1]) for w in writes], [("POST", "/emails")])
-        self.assertEqual(writes[0][2]["status"], "about_to_send")
+        self.assertEqual([(w[0], w[1]) for w in writes],
+                         [("POST", "/emails"), ("PATCH", f"/emails/{fake.emails[-1]['id']}")])
+        self.assertEqual(writes[0][2]["status"], "draft")
+        self.assertEqual(writes[1][2], {"status": "about_to_send"})
+        self.assertEqual(fake.status_of(fake.emails[-1]["id"]), "about_to_send")
         self.assertEqual(fake.mail_calls, 1)
+
+    def test_never_posts_about_to_send(self):
+        for emails in ([], [DECOY], [email("a", "draft")]):
+            fake, _ = self.run_act(emails)
+            self.assertNotIn("about_to_send", [w[2].get("status") for w in fake.writes("POST")])
 
     def test_already_sent_is_green_and_mails_nothing(self):
         for emails in ([email("a", "sent")], [email("a", "draft"), email("b", "sent")],

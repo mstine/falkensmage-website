@@ -8,7 +8,10 @@ other trigger leaves a draft, so a nightly rebuild can't mail outside the chosen
 When a send is requested and the essay already has a draft (made by an earlier push,
 nightly or note-driven run), that one draft is promoted to about_to_send via PATCH
 instead of being skipped as a duplicate, so any edits made to it in Buttondown are
-mailed as left. A requested send that cannot happen exits 1 (red job): essay older
+mailed as left. A fresh send is also created as a draft and then PATCHed to about_to_send: since
+Buttondown API version 2026-04-01, a POST with status about_to_send is refused with a
+400 (sending_requires_confirmation), while a PATCH to about_to_send is unaffected.
+A requested send that cannot happen exits 1 (red job): essay older
 than 24h, or an email beyond draft that is not on its way out (paused, errored,
 managed_by_rss, ...). An email that already went out, or is going out, is success and
 sends nothing. Non-send triggers never PATCH and never fail on a skip.
@@ -97,8 +100,14 @@ def api(path, key, payload=None, method=None):
     req = urllib.request.Request(f"{API}{path}", headers={
         **UA, "Authorization": f"Token {key}", "Content-Type": "application/json",
     }, data=json.dumps(payload).encode() if payload is not None else None, method=method)
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        # Buttondown's 4xx bodies name the cause (e.g. sending_requires_confirmation).
+        print(f"send-fa-email: Buttondown {e.code} on {method or req.get_method()} {path}: "
+              f"{e.read().decode('utf-8', 'replace')[:500]}")
+        raise
 
 
 def statuses_for_subject(subject, key):
@@ -142,9 +151,13 @@ def act(item, key, send, dry, now):
                    {"status": "about_to_send"}, method="PATCH")
         print(f"send-fa-email: promoted {eid} status {made.get('status')}")
         return
-    status = "about_to_send" if action == "send" else "draft"
-    made = api("/emails", key, build_email(item, status))
+    made = api("/emails", key, build_email(item, "draft"))
     print(f"send-fa-email: created {made.get('id')} status {made.get('status')}")
+    if action == "send":
+        # Create-then-PATCH: a POST with about_to_send is refused (see module docstring).
+        sent = api(f"/emails/{urllib.parse.quote(str(made.get('id')), safe='')}", key,
+                   {"status": "about_to_send"}, method="PATCH")
+        print(f"send-fa-email: sent {made.get('id')} status {sent.get('status')}")
 
 
 def main():
