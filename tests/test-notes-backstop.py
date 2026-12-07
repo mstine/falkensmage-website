@@ -74,6 +74,33 @@ class Backstop(unittest.TestCase):
     def dispatched(self):
         return any(line.startswith("workflow run notes.yml") for line in self.calls.read_text().splitlines())
 
+    def test_it_never_reads_note_files_so_a_bundle_note_changes_nothing(self):
+        """A note with images is a page bundle (content/notes/SLUG/index.md). The backstop leaves
+        reading notes to the workflow it dispatches, so a repo holding flat notes, bundles and a
+        dual-shape slug gets the same answers and the same two gh calls as one holding none."""
+        text = SCRIPT.read_text()
+        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotIn("content/notes", code)
+        self.assertNotIn("syndicate-notes", code)
+        repo = Path(self.tmp.name) / "repo" / "content" / "notes"
+        (repo / "with-pics").mkdir(parents=True)
+        (repo / "with-pics" / "index.md").write_text("---\ndate: 2026-01-05T09:30:00Z\n---\nA\n")
+        (repo / "with-pics" / "1.png").write_bytes(b"\x89PNG")
+        (repo / "twice.md").write_text("---\ndate: 2026-01-05T09:30:00Z\n---\nA\n")
+        (repo / "twice").mkdir()
+        (repo / "twice" / "index.md").write_text("---\ndate: 2026-01-05T09:30:00Z\n---\nA\n")
+        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.tmp.name,
+               "NOTES_BACKSTOP_GH": str(self.gh), "NOTES_BACKSTOP_NOW": str(NOW),
+               "NOTES_BACKSTOP_SENTINEL": str(self.sentinel), "FAKE_GH_CALLS": str(self.calls)}
+        for last, want in ((iso(6), False), (iso(40), True)):
+            self.calls.write_text("")
+            r = subprocess.run(["/bin/bash", str(SCRIPT)], env=dict(env, FAKE_GH_LAST=last),
+                               cwd=repo.parent.parent, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.dispatched(), want)
+            verbs = [line.split()[0:2] for line in self.calls.read_text().splitlines()]
+            self.assertEqual(verbs, [["run", "list"]] + ([["workflow", "run"]] if want else []))
+
     def test_recent_run_does_nothing(self):
         r = self.run_script(iso(6))
         self.assertEqual(r.returncode, 0, r.stderr)

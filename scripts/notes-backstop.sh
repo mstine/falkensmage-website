@@ -15,6 +15,12 @@
 # scripts/syndicate-notes.py), so an extra run is always safe. This only puts the 15-minute
 # rhythm back; when GitHub's schedule is healthy it does nothing.
 #
+# NOTE FILES: this script never reads content/notes/. A note stored as a flat SLUG.md and a note
+# stored as a page bundle SLUG/index.md (a note with images) look the same to it, because the
+# workflow it dispatches is what reads them, through scripts/syndicate-notes.py. Keep it that
+# way: a second reader of the note files here would be a second opinion on their shape.
+# tests/test-notes-backstop.py holds that line.
+#
 # FAILURE: any failure (gh missing, auth gone, API down) writes NOTES_BACKSTOP_SENTINEL and
 # exits non-zero; the next clean run removes it. Same convention as the Rewired jobs'
 # ~/Library/Logs/*.SENTINEL.md files.
