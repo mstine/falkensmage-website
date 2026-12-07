@@ -1,7 +1,16 @@
-{{- /* Bundle images → resized WebP, lazy-loaded. Anything else renders untouched. */ -}}
+{{- /*
+  Bundle images render as lazy-loaded img tags with the markdown text as alt. Anything that is
+  not a resource of the page renders untouched. A gif is served as the file itself: converting
+  it to webp keeps the animation but can grow it (7.2 MB became 8.3 MB), and only a resource
+  referenced by RelPermalink is published when the section sets build.publishResources false
+  (content/notes/_index.md). That is scoped to Notes: other sections (the CR pages) keep the
+  webp conversion they have always had. Every other type becomes webp (resized to 1200 px wide
+  when wider), which also drops its metadata.
+*/ -}}
 {{- with .PageInner.Resources.Get .Destination -}}
   {{- $i := . -}}
-  {{- if gt .Width 1200 }}{{ $i = .Resize "1200x webp q80" }}{{ else }}{{ $i = .Process "webp q80" }}{{ end -}}
+  {{- if and (eq .MediaType.SubType "gif") (eq $.PageInner.Section "notes") -}}
+  {{- else if gt .Width 1200 }}{{ $i = .Resize "1200x webp q80" }}{{ else }}{{ $i = .Process "webp q80" }}{{ end -}}
   <img src="{{ $i.RelPermalink }}" width="{{ $i.Width }}" height="{{ $i.Height }}" alt="{{ $.PlainText }}" loading="lazy" decoding="async">
 {{- else -}}
   <img src="{{ .Destination | safeURL }}" alt="{{ .PlainText }}" loading="lazy" decoding="async">

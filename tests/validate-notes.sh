@@ -417,6 +417,13 @@ def syndication(path):
 try:
     note_files = sn.load_notes(content_dir)
     ok(f"{len(note_files)} note files follow the format")
+    # The syndication run logs and skips a bundle with a shape problem (so it cannot stop other
+    # notes); here, before deploy, the same problem is a failure.
+    shape = sn.shape_problems(content_dir)
+    for line in shape:
+        bad(f"shape: {line}")
+    if not shape:
+        ok("every note is one flat file or one bundle, never both")
 except sn.NoteError as e:
     note_files = None
     bad(f"format: {e}")
@@ -456,7 +463,8 @@ if state is not None:
     for key in sorted(published | set(state["notes"])):
         slug = key.strip("/").split("/")[-1]
         records = state["notes"].get(key, {})
-        if not os.path.isfile(os.path.join(content_dir, slug + ".md")):
+        if not (os.path.isfile(os.path.join(content_dir, slug + ".md"))
+                or os.path.isfile(os.path.join(content_dir, slug, "index.md"))):
             if records:
                 retired += 1  # a deliberately retired note: its record stays, its page is gone
             continue
