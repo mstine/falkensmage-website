@@ -23,6 +23,7 @@ No test depends on what real notes exist or what the real data/syndication.json 
 its shape. Each build mounts a temp directory of fixture notes over content/notes, and the
 repo's own content/notes is excluded.
 """
+import collections
 import contextlib
 import datetime
 import hashlib
@@ -36,6 +37,7 @@ import shutil
 import socket
 import socketserver
 import subprocess
+import struct
 import sys
 import tempfile
 import threading
@@ -43,6 +45,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import xml.etree.ElementTree as ET
+import zlib
 from html.parser import HTMLParser
 from pathlib import Path
 from unittest import mock
@@ -171,12 +174,54 @@ PARITY_NOTES = {
 }
 
 
+# A note with images is a page bundle: SLUG/index.md beside its files. The fixtures are built
+# here, in temp directories; nothing is ever added to the repo's content/ or static/.
+Bundle = collections.namedtuple("Bundle", "date body files")
+
+
+def png_bytes(width=40, height=30, rgb=(122, 44, 255)):
+    """A real, decodable PNG (stdlib only), so Hugo can process it."""
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+    rows = b"".join(b"\0" + bytes(rgb) * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+# the smallest valid gif: one 1x1 white frame
+GIF_1X1 = (b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x01\x00\x00\x00\x00"
+           b",\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;")
+# a real jpeg the repo already carries (the site's own avatar), read at test time
+JPEG_FILE = ROOT / "themes" / "arcaeon" / "assets" / "images" / "matt-stine.jpg"
+
+PIC_BODY = ("A note with pictures.\n\n![a violet rectangle](1.png)\n\n![](2.jpg)\n\n"
+            "![an animated nothing](3.gif)\n")
+PIC = Bundle("2026-02-12T09:00:00-06:00", PIC_BODY, {"1.png": png_bytes(), "2.jpg": JPEG_FILE.read_bytes(),
+                                                      "3.gif": GIF_1X1})
+LATER_PIC = Bundle("2099-06-02T12:00:00-05:00", "Pictures from the far future.\n\n![soon](1.png)\n",
+                   {"1.png": png_bytes(12, 12), "2.gif": GIF_1X1})
+# A note with an image, due at SYN_NOW: a page bundle. Its live page holds the image, and its
+# copies must end with the note's own link.
+DELTA = Bundle("2026-02-28T20:00:00-06:00",
+               "Delta note, with a picture.\n\n![a violet rectangle](1.png)\n", {"1.png": png_bytes()})
+DELTA_TEXT = "Delta note, with a picture."
+
+
 def write_notes(dest, notes):
-    """Write fixture notes (slug -> (date, body)) and the section's own _index.md into dest."""
+    """Write fixture notes (slug -> (date, body) for a flat note, or a Bundle for a page bundle)
+    and the section's own _index.md into dest."""
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy(REAL_INDEX, dest / "_index.md")
-    for slug, (date, body, *extra) in notes.items():
+    for slug, note in notes.items():
+        if isinstance(note, Bundle):
+            (dest / slug).mkdir()
+            (dest / slug / "index.md").write_text(f"---\ndate: {note.date}\n---\n{note.body}")
+            for name, data in note.files.items():
+                (dest / slug / name).write_bytes(data)
+            continue
+        date, body, *extra = note
         front = "".join(line + "\n" for line in extra)
         (dest / f"{slug}.md").write_text(f"---\ndate: {date}\n{front}---\n{body}")
     return dest
@@ -375,6 +420,8 @@ class Builds:
                 "empty": ({}, None),
                 "future-only": ({"later": FUTURE}, None),
                 "syn": (SYN_NOTES, SYN_NOW),
+                "synb": (dict(SYN_NOTES, delta=DELTA), SYN_NOW),
+                "bundles": ({"first": PAST_ONE, "pic": PIC, "later-pic": LATER_PIC}, None),
                 "parity": (PARITY_NOTES, PARITY_NOW),
             }[name]
             notes_dir = write_notes(base / "notes", notes)
@@ -1360,6 +1407,7 @@ class SyndicationCase(unittest.TestCase):
     STATE = EMPTY_STATE
     NETWORKS = ("mastodon", "bluesky")   # the posters registered for the test
     CARDS = False
+    SITE_BUILD = "syn"                   # the Builds name the loopback stub serves as the live site
 
     def setUp(self):
         env = mock.patch.dict(os.environ)
@@ -1371,7 +1419,7 @@ class SyndicationCase(unittest.TestCase):
         os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.stub = Stub(Builds.get("syn")).start()
+        self.stub = Stub(Builds.get(self.SITE_BUILD)).start()
         self.addCleanup(self.stub.stop)
         self.origin, self.clone = git_remote(self.tmp, self.NOTES, self.STATE)
         patches = dict(ROOT=self.clone, STATE=self.clone / "data" / "syndication.json",
@@ -1574,12 +1622,13 @@ class NoteFormat(unittest.TestCase):
         self.write("earlier.md", "---\ndate: 2026-01-05T09:30:00Z\n---\nA\n")
         self.assertEqual([n.slug for n in m.load_notes(self.tmp)], ["earlier", "later"])
 
-    def test_load_notes_refuses_a_leaf_bundle_and_names_it(self):
+    def test_load_notes_reads_a_leaf_bundle_as_the_note_named_by_its_directory(self):
         (self.tmp / "bundle").mkdir()
         (self.tmp / "bundle" / "index.md").write_text("---\ndate: 2026-01-05T09:30:00Z\n---\nA\n")
-        with self.assertRaises(m.NoteError) as cm:
-            m.load_notes(self.tmp)
-        self.assertIn("bundle", str(cm.exception))
+        (self.tmp / "bundle" / "1.png").write_bytes(png_bytes())
+        notes = m.load_notes(self.tmp)
+        self.assertEqual([(n.slug, n.path, n.draft, n.images) for n in notes],
+                         [("bundle", "/notes/bundle/", False, 1)])
 
     def test_load_notes_names_the_bad_file_among_good_ones(self):
         self.write("good.md", "---\ndate: 2026-01-05T09:30:00Z\n---\nA\n")
@@ -1610,6 +1659,219 @@ class NoteFormat(unittest.TestCase):
         note = m.read_note(path)
         self.assertEqual(note.path, "/notes/from-archetype/")
         self.assertIsNotNone(note.date.tzinfo)
+
+
+class BundleFormat(unittest.TestCase):
+    """A note with images is a page bundle SLUG/index.md. It is the same note as a flat file in
+    every way the script cares about (slug, path, date, draft), and a bundle that is not
+    well-formed is logged and skipped, never allowed to stop the other notes (D-15)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def flat(self, slug, date="2026-01-05T09:30:00Z", body="A\n"):
+        (self.tmp / f"{slug}.md").write_text(f"---\ndate: {date}\n---\n{body}")
+
+    def bundle(self, slug, files=("1.png",), date="2026-01-05T09:30:00Z", body="A\n![x](1.png)\n",
+               front=""):
+        d = self.tmp / slug
+        d.mkdir(exist_ok=True)
+        (d / "index.md").write_text(f"---\ndate: {date}\n{front}---\n{body}")
+        for name in files:
+            (d / name).write_bytes(png_bytes(4, 4))
+        return d
+
+    def load(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            notes = m.load_notes(self.tmp)
+        return notes, out.getvalue()
+
+    def test_a_bundle_loads_with_its_slug_the_same_path_a_flat_note_has_and_its_image_count(self):
+        self.bundle("with-pics", files=("1.png", "2.jpg", "3.gif", "4.webp"))
+        self.flat("plain")
+        notes, out = self.load()
+        by = {n.slug: n for n in notes}
+        self.assertEqual(by["with-pics"].path, "/notes/with-pics/")
+        self.assertEqual(by["with-pics"].images, 4)
+        self.assertEqual(by["plain"].images, 0)
+        self.assertEqual(by["plain"].path, "/notes/plain/")
+        self.assertEqual(out, "")
+
+    def test_bundles_and_flat_notes_sort_together_oldest_first(self):
+        self.flat("b-flat", date="2026-02-05T09:30:00Z")
+        self.bundle("a-bundle", date="2026-03-05T09:30:00Z")
+        self.flat("c-flat", date="2026-01-05T09:30:00Z")
+        self.assertEqual([n.slug for n in self.load()[0]], ["c-flat", "b-flat", "a-bundle"])
+
+    def test_a_bundle_follows_the_same_format_rules_and_the_error_names_slug_slash_index(self):
+        self.bundle("bad-date", date="2026-01-05")
+        with self.assertRaises(m.NoteError) as cm:
+            m.load_notes(self.tmp)
+        self.assertIn("bad-date/index.md", str(cm.exception))
+        self.assertIn("RFC 3339", str(cm.exception))
+
+    def test_a_bundle_may_be_a_draft_and_the_front_matter_allowlist_still_holds(self):
+        self.bundle("drafty", front="draft: true\n")
+        self.assertTrue(self.load()[0][0].draft)
+        shutil.rmtree(self.tmp / "drafty")
+        self.bundle("titled", front="title: no\n")
+        with self.assertRaises(m.NoteError) as cm:
+            m.load_notes(self.tmp)
+        self.assertIn("unknown front matter key", str(cm.exception))
+
+    def test_a_slug_in_both_shapes_is_logged_and_skipped_and_never_crashes_the_run(self):
+        self.flat("twice")
+        self.bundle("twice")
+        self.flat("fine", date="2026-02-05T09:30:00Z")
+        notes, out = self.load()
+        self.assertEqual([n.slug for n in notes], ["fine"])
+        self.assertIn("syndicate-notes: skipped: twice: present as both twice.md and twice/index.md", out)
+        self.assertEqual(out.count("::warning title=Notes::"), 1)
+        self.assertEqual(len(m.shape_problems(self.tmp)), 1)
+
+    def test_a_stray_file_or_nested_directory_in_a_bundle_skips_that_bundle_only(self):
+        self.bundle("stray", files=("1.png", "notes.txt"))
+        self.bundle("nested", files=("1.png",))
+        (self.tmp / "nested" / "sub").mkdir()
+        self.bundle("badname", files=("0.png", "01.png", "cover.jpg", "1.jpeg", "1.PNG", "1.svg"))
+        self.bundle("ok")
+        notes, out = self.load()
+        self.assertEqual([n.slug for n in notes], ["ok"])
+        for slug in ("stray", "nested", "badname"):
+            self.assertIn(f"skipped: {slug}/", out)
+
+    def test_a_directory_with_no_index_is_skipped_and_dotfiles_are_ignored(self):
+        (self.tmp / "headless").mkdir()
+        (self.tmp / "headless" / "1.png").write_bytes(png_bytes(4, 4))
+        self.bundle("ok")
+        (self.tmp / "ok" / ".DS_Store").write_text("x")
+        notes, out = self.load()
+        self.assertEqual([n.slug for n in notes], ["ok"])
+        self.assertIn("skipped: headless/: a directory with no index.md", out)
+
+    def test_a_flat_note_named_index_is_still_refused(self):
+        self.flat("index")
+        with self.assertRaises(m.NoteError) as cm:
+            m.load_notes(self.tmp)
+        self.assertIn("cannot be index", str(cm.exception))
+
+    def test_a_bundle_directory_with_a_bad_slug_is_refused_like_a_bad_filename(self):
+        self.bundle("Upper-Case")
+        with self.assertRaises(m.NoteError) as cm:
+            m.load_notes(self.tmp)
+        self.assertIn("Upper-Case/index.md", str(cm.exception))
+
+    def test_validate_notes_fails_on_every_shape_problem_the_script_only_logs(self):
+        """The deploy gate is stricter than the syndication run: a skipped bundle must not reach
+        the live site unnoticed."""
+        self.flat("twice")
+        self.bundle("twice")
+        self.bundle("stray", files=("1.png", "x.txt"))
+        public = Builds.get("empty")
+        rc, out = run_probe(public, content=self.tmp)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL  shape: twice: present as both", out)
+        self.assertIn("FAIL  shape: stray/", out)
+
+
+class BundleRender(unittest.TestCase):
+    """A bundle note renders its images on its own page and on the /notes/ index through the one
+    shared partial, with working site-relative URLs, and publishes nothing it does not show."""
+
+    IMG = re.compile(r"<img [^>]*>")
+
+    def imgs(self, page):
+        return [t for t in self.IMG.findall(Path(page).read_text(encoding="utf-8"))
+                if "note__avatar" not in t and "site-header__mark" not in t]
+
+    @staticmethod
+    def attr(tag, name):
+        found = re.search(rf'\b{name}=("[^"]*"|[^\s>]*)', tag)
+        return found.group(1).strip('"') if found else None
+
+    def test_the_page_shows_each_image_with_a_site_relative_src_that_is_a_published_file(self):
+        public = Builds.get("bundles")
+        tags = self.imgs(public / "notes" / "pic" / "index.html")
+        self.assertEqual(len(tags), 3)
+        for tag in tags:
+            src = self.attr(tag, "src")
+            self.assertTrue(src.startswith("/notes/pic/"), src)
+            self.assertTrue((public / src.lstrip("/")).is_file(), src)
+
+    def test_the_alt_text_is_the_markdown_text_and_empty_alt_is_kept_empty(self):
+        tags = self.imgs(Builds.get("bundles") / "notes" / "pic" / "index.html")
+        self.assertEqual([self.attr(t, "alt") for t in tags], ["a violet rectangle", None, "an animated nothing"])
+        self.assertIn(" alt ", tags[1] + " ", "empty alt is written as a bare alt attribute")
+
+    def test_the_index_shows_the_same_images_with_the_same_src_as_the_page(self):
+        public = Builds.get("bundles")
+        page = [self.attr(t, "src") for t in self.imgs(public / "notes" / "pic" / "index.html")]
+        index = [self.attr(t, "src") for t in self.imgs(public / "notes" / "index.html")]
+        self.assertEqual(index, page)
+        for src in index:
+            self.assertTrue((public / src.lstrip("/")).is_file(), src)
+
+    def test_a_png_and_a_jpeg_are_served_as_webp_and_the_originals_are_not_published(self):
+        public = Builds.get("bundles") / "notes" / "pic"
+        names = sorted(f.name for f in public.iterdir())
+        self.assertNotIn("1.png", names)
+        self.assertNotIn("2.jpg", names)
+        self.assertEqual(sum(1 for n in names if n.endswith(".webp")), 2, names)
+        for f in public.glob("*.webp"):
+            self.assertEqual(f.read_bytes()[:4] + f.read_bytes()[8:12], b"RIFFWEBP")
+
+    def test_a_wide_jpeg_is_resized_to_1200_pixels(self):
+        tags = self.imgs(Builds.get("bundles") / "notes" / "pic" / "index.html")
+        self.assertEqual(self.attr(tags[1], "width"), "1200")
+
+    def test_a_gif_is_served_as_the_file_itself_unprocessed_under_the_cascade(self):
+        public = Builds.get("bundles") / "notes" / "pic"
+        tag = self.imgs(public / "index.html")[2]
+        self.assertEqual(self.attr(tag, "src"), "/notes/pic/3.gif")
+        self.assertEqual((public / "3.gif").read_bytes(), GIF_1X1)
+
+    def test_a_future_dated_bundle_publishes_no_page_and_no_image_before_its_date(self):
+        public = Builds.get("bundles")
+        self.assertFalse((public / "notes" / "later-pic").exists())
+        everything = [str(p.relative_to(public)) for p in public.rglob("*") if p.is_file()]
+        self.assertEqual([f for f in everything if "later-pic" in f], [])
+        self.assertNotIn("later-pic", (public / "notes" / "index.html").read_text(encoding="utf-8"))
+        self.assertNotIn("later-pic", (public / "notes" / "index.xml").read_text(encoding="utf-8"))
+
+    def test_a_bundle_keeps_the_permalink_a_flat_note_has_and_the_feed_carries_its_images(self):
+        public = Builds.get("bundles")
+        root = ET.parse(public / "notes" / "index.xml").getroot()
+        links = [i.findtext("link") for i in root.iter("item")]
+        self.assertIn("https://falkensmage.com/notes/pic/", links)
+        self.assertIn("https://falkensmage.com/notes/first/", links)
+
+    def test_a_flat_note_renders_exactly_as_it_does_with_no_bundle_in_the_site(self):
+        flat_only = (Builds.get("published") / "notes" / "first" / "index.html").read_bytes()
+        with_bundles = (Builds.get("bundles") / "notes" / "first" / "index.html").read_bytes()
+        self.assertEqual(with_bundles, flat_only)
+
+    def test_the_deploy_gate_passes_on_a_site_with_a_bundle(self):
+        rc, out = run_probe(Builds.get("bundles"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("every note is one flat file or one bundle", out)
+
+    def test_the_retired_note_check_reads_a_bundle_as_present_not_retired(self):
+        """A recorded note whose content is a bundle is not 'retired': its u-syndication links
+        are held to its page like a flat note's."""
+        public = Builds.get("bundles")
+        data = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, data, ignore_errors=True)
+        (data / "syndication.json").write_text(state_with(pic=rec(7)))
+        rc, out = run_probe(public, data=data)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("/notes/pic/ shows 0 u-syndication links", out)
+        self.assertNotIn("skipped as retired", out)
+
+    def test_the_section_cascade_keeps_originals_out_of_the_built_site(self):
+        text = REAL_INDEX.read_text(encoding="utf-8")
+        self.assertRegex(text, r"cascade:\n  build:\n    publishResources: false")
 
 
 class DueParity(unittest.TestCase):
@@ -2728,6 +2990,135 @@ class LinkCards(BlueskyCase):
                 m.post_bluesky(m.read_note(m.NOTES / "alpha.md"), "no link here")
         self.assertEqual(len(self.stub.creates()), 1)
         self.assertEqual(self.stub.records, {})
+
+
+DELTA_PATH = "/notes/delta/"
+
+
+class BundleSyndication(BlueskyCase):
+    """D-15 `link-only` with `add-link`: a note with images is syndicated as text, and its copy
+    ends with the note's own link so a reader can tell the images exist. The images themselves
+    live on the site only, so no copy carries media. A flat note is untouched."""
+
+    NOTES = {"delta": DELTA}
+    SITE_BUILD = "synb"
+
+    def delta_url(self):
+        return self.stub.base + DELTA_PATH
+
+    def mastodon_status(self, index=0):
+        return urllib.parse.parse_qs(self.stub.posts()[index]["body"].decode("utf-8"))
+
+    def bsky_record_for(self, slug):
+        return self.stub.records[m.tid(m.read_note(m.NOTES / slug / "index.md", bundle=True))]["record"]
+
+    def test_the_note_is_read_from_its_bundle_and_keyed_by_the_flat_permalink(self):
+        rc, out = self.run_post(expect_rc=0)
+        self.assertEqual(sorted(self.origin_state()["notes"]), [DELTA_PATH])
+        self.assertEqual(sorted(self.origin_state()["notes"][DELTA_PATH]), ["bluesky", "mastodon"])
+
+    def test_the_mastodon_copy_is_the_text_then_the_notes_own_link(self):
+        self.run_post(expect_rc=0)
+        self.assertEqual(self.mastodon_status()["status"], [f"{DELTA_TEXT}\n\n{self.delta_url()}"])
+
+    def test_the_bluesky_copy_is_the_text_then_the_notes_own_link_with_a_link_facet_and_no_embed(self):
+        self.run_post(expect_rc=0)
+        record = self.bsky_record_for("delta")
+        link = self.delta_url()
+        self.assertEqual(record["text"], f"{DELTA_TEXT}\n\n{link}")
+        facet = record["facets"][-1]
+        raw = record["text"].encode("utf-8")
+        self.assertEqual(raw[facet["index"]["byteStart"]:facet["index"]["byteEnd"]].decode(), link)
+        self.assertEqual(facet["features"][0]["uri"], link)
+        self.assertNotIn("embed", record, "the note's own link is never a card, and images are not attached")
+
+    def test_no_copy_carries_media_and_nothing_is_uploaded(self):
+        self.run_post(expect_rc=0)
+        self.assertEqual(sorted(self.mastodon_status()), ["language", "status", "visibility"])
+        self.assertEqual(self.stub.uploads(), [])
+        self.assertEqual([r for r in self.stub.requests if "media" in r["path"]], [])
+        record = self.bsky_record_for("delta")
+        self.assertEqual(sorted(record), ["$type", "createdAt", "facets", "langs", "text"])
+        self.assertNotIn(b"media_ids", b"".join(r["body"] for r in self.stub.requests))
+
+    def test_check_finds_a_due_bundle_note_and_sees_its_page_live(self):
+        output = self.output_file()
+        self.assertEqual(self.run_main("check")[0], 0)
+        self.assertEqual(sorted(output.read_text().split()), ["deploy=false", "pending=true"])
+
+    def test_a_flat_note_beside_a_bundle_goes_out_exactly_as_before_with_no_link_added(self):
+        shutil.copy(Builds.tmp / "synb" / "notes" / "alpha.md", m.NOTES / "alpha.md")
+        self.run_post(expect_rc=0)
+        by_text = {urllib.parse.parse_qs(r["body"].decode())["status"][0] for r in self.stub.posts()}
+        self.assertEqual(by_text, {ALPHA_TEXT, f"{DELTA_TEXT}\n\n{self.delta_url()}"})
+        self.assertEqual(self.bsky_record_for("delta")["text"], f"{DELTA_TEXT}\n\n{self.delta_url()}")
+        alpha = self.stub.records[m.tid(m.read_note(m.NOTES / "alpha.md"))]["record"]
+        self.assertEqual(alpha["text"], ALPHA_TEXT)
+
+    def test_a_long_bundle_note_is_cut_and_still_ends_with_its_link_on_both_networks(self):
+        note = m.Note("delta", DELTA_PATH, NOW, False, 1)
+        long = m.with_link(note, " ".join(["word"] * 120))
+        link = m.SITE + DELTA_PATH
+        bsky = m.fit(long, m.BLUESKY_LIMIT, link, len)
+        masto = m.fit(long, m.MASTODON_LIMIT, link, m.mastodon_length)
+        for out in (bsky, masto):
+            self.assertTrue(out.endswith("… " + link), out[-60:])
+        self.assertLessEqual(len(bsky), 300)
+        self.assertLessEqual(m.mastodon_length(masto), 500)
+
+    def test_a_note_that_fits_only_without_the_link_is_cut_to_make_room_for_it(self):
+        note = m.Note("delta", DELTA_PATH, NOW, False, 1)
+        link = m.SITE + DELTA_PATH
+        text = " ".join(["abcdefgh"] * 33)          # 296 characters: fits Bluesky alone
+        self.assertLessEqual(len(text), 300)
+        out = m.fit(m.with_link(note, text), m.BLUESKY_LIMIT, link, len)
+        self.assertTrue(out.endswith("… " + link))
+        self.assertLessEqual(len(out), 300)
+
+    def test_with_link_leaves_a_text_only_note_and_a_text_that_has_the_link_alone(self):
+        flat = m.Note("alpha", ALPHA_PATH, NOW, False)
+        self.assertEqual(flat.images, 0)
+        self.assertEqual(m.with_link(flat, "Some text."), "Some text.")
+        bundle = m.Note("delta", DELTA_PATH, NOW, False, 2)
+        own = f"See {m.SITE}{DELTA_PATH} for more."
+        self.assertEqual(m.with_link(bundle, own), own)
+        self.assertEqual(m.with_link(bundle, "Some text."), f"Some text.\n\n{m.SITE}{DELTA_PATH}")
+
+    def test_a_dry_run_counts_the_copy_with_its_link(self):
+        with mock.patch.dict(os.environ, {"DRY_RUN": "1"}):
+            rc, out = self.run_post(expect_rc=0)
+        want = len(f"{DELTA_TEXT}\n\n{self.delta_url()}")
+        self.assertIn(f"would post {want} characters", out)
+        self.assertEqual(self.stub.posts() + self.stub.creates(), [])
+
+
+class BundleShapeProblemsDoNotStopSyndication(PostCase):
+    """T-144-37: a malformed bundle is logged and skipped; every other note still goes out."""
+
+    NOTES = {"alpha": ALPHA}
+
+    def test_a_stray_file_a_headless_directory_and_a_dual_shape_slug_stop_nothing(self):
+        stamp = "2026-02-27T09:00:00-06:00"
+        for slug in ("stray", "twice"):
+            d = m.NOTES / slug
+            d.mkdir()
+            (d / "index.md").write_text(f"---\ndate: {stamp}\n---\nB\n")
+        (m.NOTES / "stray" / "notes.txt").write_text("x")
+        (m.NOTES / "twice.md").write_text(f"---\ndate: {stamp}\n---\nB\n")
+        (m.NOTES / "headless").mkdir()
+        rc, out = self.run_post(expect_rc=0)
+        self.assertEqual(sorted(self.origin_state()["notes"]), [ALPHA_PATH])
+        self.assertEqual(out.count("::warning title=Notes::skipped:"), 3)
+        for needle in ("stray/: holds notes.txt", "twice: present as both twice.md and twice/index.md",
+                       "headless/: a directory with no index.md"):
+            self.assertIn(needle, out)
+        self.assertEqual(len(self.stub.posts()), 1)
+
+    def test_check_does_not_fail_on_them_either(self):
+        (m.NOTES / "headless").mkdir()
+        rc, out = self.run_main("check")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("skipped: headless/", out)
 
 
 class MissingState(SyndicationCase):
