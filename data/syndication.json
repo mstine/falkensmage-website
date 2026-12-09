@@ -170,6 +170,11 @@
    }
   },
   "/notes/the-door-was-never-locked-it/": {
+   "bluesky": {
+    "posted": "2026-12-09T19:14:15Z",
+    "uri": "at://did:plc:hrfsenvxai7pczill6ryqnky/app.bsky.feed.post/3n4azsey6cbsp",
+    "url": "https://bsky.app/profile/falkensmage.com/post/3n4azsey6cbsp"
+   },
    "mastodon": {
     "id": "117757945616638842",
     "posted": "2026-12-09T19:14:12Z",
