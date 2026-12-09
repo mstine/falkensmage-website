@@ -134,6 +134,11 @@
    }
   },
   "/notes/my-deck-is-absolutely-trolling-me/": {
+   "bluesky": {
+    "posted": "2026-12-09T21:14:14Z",
+    "uri": "at://did:plc:hrfsenvxai7pczill6ryqnky/app.bsky.feed.post/3n4bb7ie7grax",
+    "url": "https://bsky.app/profile/falkensmage.com/post/3n4bb7ie7grax"
+   },
    "mastodon": {
     "id": "117758417369485211",
     "posted": "2026-12-09T21:14:12Z",
