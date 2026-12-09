@@ -158,6 +158,11 @@
    }
   },
   "/notes/say-hello-to-my-little-friend/": {
+   "bluesky": {
+    "posted": "2026-12-09T14:13:17Z",
+    "uri": "at://did:plc:hrfsenvxai7pczill6ryqnky/app.bsky.feed.post/3n4aiwpstgxxg",
+    "url": "https://bsky.app/profile/falkensmage.com/post/3n4aiwpstgxxg"
+   },
    "mastodon": {
     "id": "117756762180819353",
     "posted": "2026-12-09T14:13:14Z",
