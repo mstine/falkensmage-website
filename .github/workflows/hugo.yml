@@ -21,6 +21,10 @@ on:
         description: "Send the newest essay to subscribers after deploy (otherwise a draft)"
         type: boolean
         default: false
+      expect_slug:
+        description: "Slug of the essay being released; the email waits until the feed shows it as newest"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -237,6 +241,7 @@ jobs:
         env:
           BUTTONDOWN_API_KEY: ${{ secrets.BUTTONDOWN_API_KEY }}
           SEND_EMAIL: ${{ github.event_name == 'workflow_dispatch' && inputs.send_email }}
+          EXPECT_SLUG: ${{ inputs.expect_slug }}
         run: python3 scripts/send-fa-email.py
 
   # After deploy, so a target never hears about a page that isn't live. Sent pairs live in

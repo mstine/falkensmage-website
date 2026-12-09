@@ -16,9 +16,16 @@ than 24h, or an email beyond draft that is not on its way out (paused, errored,
 managed_by_rss, ...). An email that already went out, or is going out, is success and
 sends nothing. Non-send triggers never PATCH and never fail on a skip.
 
-Env: BUTTONDOWN_API_KEY, SEND_EMAIL ("true" to send), DRY_RUN ("1" to skip all writes).
-Exit 1 if the essay page never comes up, Buttondown refuses the email, or a requested
-send cannot happen.
+The feed is read through the CDN, which can serve the pre-deploy copy for minutes after
+the deploy job ends. On 2026-12-09 that stale copy named the previous essay as newest, and
+the release mailed nothing. So the feed is fetched with a cache-busting query, and a send
+waits for it: until the newest item is EXPECT_SLUG when the release names one, or else until
+the newest item is inside the 24h window.
+
+Env: BUTTONDOWN_API_KEY, SEND_EMAIL ("true" to send), EXPECT_SLUG (the essay a release is
+sending), DRY_RUN ("1" to skip all writes).
+Exit 1 if the essay page never comes up, the feed never shows EXPECT_SLUG as newest,
+Buttondown refuses the email, or a requested send cannot happen.
 """
 import email.utils
 import html
@@ -130,6 +137,41 @@ def page_is_up(url, tries=10, wait=15):
     return False
 
 
+def fetch_feed():
+    url = f"{FEED}?t={int(time.time())}"
+    headers = {**UA, "Cache-Control": "no-cache", "Pragma": "no-cache"}
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+        return parse_feed(r.read().decode("utf-8"))
+
+
+def is_slug(item, slug):
+    return item["url"].rstrip("/").rsplit("/", 1)[-1] == slug
+
+
+def feed_ready(items, expect, send, now):
+    """True once the feed can be acted on: the release's essay on top, or a fresh one."""
+    if not items:
+        return False
+    if expect:
+        return is_slug(items[0], expect)
+    return not send or now - items[0]["published"] <= MAX_AGE
+
+
+def wait_for_feed(expect, send, fetch=fetch_feed, clock=lambda: datetime.now(timezone.utc),
+                  sleep=time.sleep, tries=20, wait=15):
+    """The feed's items, re-read until feed_ready or out of tries (about five minutes)."""
+    items = []
+    for n in range(tries):
+        items = fetch()
+        if feed_ready(items, expect, send, clock()):
+            return items
+        top = items[0]["title"] if items else "nothing"
+        print(f"send-fa-email: feed not current yet (newest: {top}); try {n + 1}/{tries}")
+        if n < tries - 1:
+            sleep(wait)
+    return items
+
+
 def act(item, key, send, dry, now):
     existing = statuses_for_subject(item["title"], key)
     statuses = [status for _, status in existing]
@@ -167,10 +209,13 @@ def main():
     if not key:
         sys.exit("send-fa-email: BUTTONDOWN_API_KEY is not set")
 
-    with urllib.request.urlopen(urllib.request.Request(FEED, headers=UA), timeout=30) as r:
-        items = parse_feed(r.read().decode("utf-8"))
+    expect = os.environ.get("EXPECT_SLUG", "").strip()
+    items = wait_for_feed(expect, send)
     if not items:
         sys.exit("send-fa-email: feed has no items")
+    if expect and not is_slug(items[0], expect):
+        sys.exit(f"send-fa-email: feed never showed {expect} as newest (stuck on "
+                 f"{items[0]['title']}); nothing sent")
     act(items[0], key, send, dry, datetime.now(timezone.utc))
 
 
