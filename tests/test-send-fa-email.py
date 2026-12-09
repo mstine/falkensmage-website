@@ -468,6 +468,47 @@ class Feed(NoNetwork):
         self.assertEqual(items[0]["content"], "<p>n</p>")
 
 
+class WaitForFeed(NoNetwork):
+    """A CDN-stale feed after deploy must not decide what gets mailed (2026-12-09)."""
+    STALE = [{**OLD, "title": "Prev", "url": "https://x/fa/prev/"}]
+    LIVE = [{**FRESH, "title": "Door", "url": "https://x/fa/door/"}] + STALE
+
+    def run_wait(self, pages, expect, send, tries=5):
+        feed, slept = iter(pages), []
+        items = m.wait_for_feed(expect, send, fetch=lambda: next(feed), clock=lambda: NOW,
+                                sleep=slept.append, tries=tries)
+        return items, slept
+
+    def test_waits_for_the_expected_slug(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            items, slept = self.run_wait([self.STALE, self.STALE, self.LIVE], "door", True)
+        self.assertEqual((items[0]["title"], len(slept)), ("Door", 2))
+
+    def test_expected_slug_beats_a_fresh_wrong_essay(self):
+        other = [{**FRESH, "title": "Other", "url": "https://x/fa/other/"}]
+        with contextlib.redirect_stdout(io.StringIO()):
+            items, _ = self.run_wait([other, self.LIVE], "door", True)
+        self.assertEqual(items[0]["title"], "Door")
+
+    def test_gives_back_the_stale_feed_when_it_never_turns(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            items, slept = self.run_wait([self.STALE] * 3, "door", True, tries=3)
+        self.assertEqual((items[0]["title"], len(slept)), ("Prev", 2))
+
+    def test_send_without_slug_waits_for_a_fresh_essay(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            items, slept = self.run_wait([self.STALE, self.LIVE], "", True)
+        self.assertEqual((items[0]["title"], len(slept)), ("Door", 1))
+
+    def test_non_send_never_waits(self):
+        items, slept = self.run_wait([self.STALE], "", False)
+        self.assertEqual((items[0]["title"], slept), ("Prev", []))
+
+    def test_slug_match_is_exact(self):
+        self.assertTrue(m.is_slug({"url": "https://x/fa/door/"}, "door"))
+        self.assertFalse(m.is_slug({"url": "https://x/fa/open-door/"}, "door"))
+
+
 class Build(NoNetwork):
     def test_email_shape(self):
         e = m.build_email(FRESH, "draft")
