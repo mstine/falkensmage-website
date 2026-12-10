@@ -134,6 +134,11 @@
    }
   },
   "/notes/most-groups-say-you-re-free/": {
+   "bluesky": {
+    "posted": "2026-12-10T16:35:30Z",
+    "uri": "at://did:plc:hrfsenvxai7pczill6ryqnky/app.bsky.feed.post/3n4dcf5sjg5yc",
+    "url": "https://bsky.app/profile/falkensmage.com/post/3n4dcf5sjg5yc"
+   },
    "mastodon": {
     "id": "117762983649778448",
     "posted": "2026-12-10T16:35:27Z",
