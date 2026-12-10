@@ -14,6 +14,11 @@
    }
   },
   "/notes/a-test-for-any-group-you/": {
+   "bluesky": {
+    "posted": "2026-12-10T19:05:01Z",
+    "uri": "at://did:plc:hrfsenvxai7pczill6ryqnky/app.bsky.feed.post/3n4dkreodzqzp",
+    "url": "https://bsky.app/profile/falkensmage.com/post/3n4dkreodzqzp"
+   },
    "mastodon": {
     "id": "117763571649744962",
     "posted": "2026-12-10T19:04:59Z",
