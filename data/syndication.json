@@ -158,6 +158,11 @@
    }
   },
   "/notes/online-there-is-no-difference-between/": {
+   "bluesky": {
+    "posted": "2026-12-10T00:44:42Z",
+    "uri": "at://did:plc:hrfsenvxai7pczill6ryqnky/app.bsky.feed.post/3n4bmufns3yoz",
+    "url": "https://bsky.app/profile/falkensmage.com/post/3n4bmufns3yoz"
+   },
    "mastodon": {
     "id": "117759245040793244",
     "posted": "2026-12-10T00:44:40Z",
