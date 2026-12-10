@@ -86,6 +86,11 @@
    }
   },
   "/notes/hume-if-you-were-carried-onto/": {
+   "bluesky": {
+    "posted": "2026-12-10T22:19:53Z",
+    "uri": "at://did:plc:hrfsenvxai7pczill6ryqnky/app.bsky.feed.post/3n4dvo3cshhui",
+    "url": "https://bsky.app/profile/falkensmage.com/post/3n4dvo3cshhui"
+   },
    "mastodon": {
     "id": "117764337885682227",
     "posted": "2026-12-10T22:19:51Z",
