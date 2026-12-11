@@ -74,6 +74,11 @@
    }
   },
   "/notes/every-flat-org-and-every-church/": {
+   "bluesky": {
+    "posted": "2026-12-11T16:55:07Z",
+    "uri": "at://did:plc:hrfsenvxai7pczill6ryqnky/app.bsky.feed.post/3n4fsu3qn5giz",
+    "url": "https://bsky.app/profile/falkensmage.com/post/3n4fsu3qn5giz"
+   },
    "mastodon": {
     "id": "117768723148395203",
     "posted": "2026-12-11T16:55:04Z",
