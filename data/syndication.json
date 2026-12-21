@@ -2,6 +2,11 @@
  "_comment": "Where each note was syndicated. scripts/syndicate-notes.py writes this file, one commit per platform per note, and the note template renders it as u-syndication links. Keyed by the note's path; each platform holds url, id and posted. A missing or malformed file fails the script on purpose: empty state would mean post everything.",
  "notes": {
   "/notes/a-pretty-fucking-great-birthday-ends/": {
+   "bluesky": {
+    "posted": "2026-12-21T04:30:39Z",
+    "uri": "at://did:plc:hrfsenvxai7pczill6ryqnky/app.bsky.feed.post/3n55ohpuah62q",
+    "url": "https://bsky.app/profile/falkensmage.com/post/3n55ohpuah62q"
+   },
    "mastodon": {
     "id": "117822418890077652",
     "posted": "2026-12-21T04:30:36Z",
